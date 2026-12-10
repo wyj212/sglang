@@ -2936,6 +2936,7 @@ class AscendAttnBackend(AttentionBackend):
                             num_heads=layer.tp_q_head_num,
                             num_kv_heads=layer.tp_k_head_num,
                             out=attn_output,
+                            impl="torch_native",
                         )
                     else:
                         attn_output = self.attn_alibi(
