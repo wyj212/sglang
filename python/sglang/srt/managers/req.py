@@ -361,6 +361,7 @@ class Req(ReqDllmMixin):
         session_id: Optional[str] = None,
         cache_salt: Optional[str] = None,
         filler_seed: Optional[int] = None,
+        resumable: Optional[bool] = False,
     ):
         # Input and output info
         self.rid = rid
@@ -552,6 +553,11 @@ class Req(ReqDllmMixin):
         # The tree lock this request holds; None while it runs on a session
         # slot's record or holds no lock.
         self.lock: Optional[TreeLock] = None
+        # Qwen3Guard-Stream: the tree lock a paused stream still holds when
+        # its next call arrives. Re-admission overwrites req.lock, so the old
+        # lock is remembered here and released once the new one is taken
+        # (see PrefillAdder._commit_prefill_admission).
+        self.guard_parked_lock: Optional[TreeLock] = None
         # Device/host prefix used to plan the latest L3 lookup. Admission uses
         # it to detect newly exposed storage demand after queue-time eviction.
         self.storage_prefetch_last_match_len: Optional[int] = None
@@ -740,6 +746,15 @@ class Req(ReqDllmMixin):
         self.early_send_prefix_end: Optional[int] = None
         self.metadata_buffer_index: int = -1
         self.expected_kv_checksum: int = 0
+        # Qwen3Guard-Stream: this request will be resumed with more tokens.
+        self.resumable: bool = resumable
+        # Number of trailing tokens whose logits the caller wants back.
+        self.return_logprob_len = None
+        # Tokens computed in the current guard pass.  extend_len is derived
+        # (extend_end - prefix_len) and park's checkpoint_kv_cache sets
+        # prefix_len = extend_end, so it reads 0 by the time the output
+        # streamer slices this pass's logits: capture it before the park.
+        self.guard_round_len: int = 0
         # Used in overlap sequence to signal that an optimistic request should
         # abort chunking. Set in create_sender, consumed in process_batch_result.
         self.pending_bootstrap = False
@@ -1212,6 +1227,13 @@ class Req(ReqDllmMixin):
             committed_len = len(self.origin_input_ids) + len(self.output_ids)
             max_prefix_len = min(max_prefix_len, committed_len)
             max_prefix_len = max_prefix_len // block_size * block_size
+        # Qwen3Guard-Stream, for the same reason as logprob_start_len above: a
+        # classification head only runs on tokens computed in this forward
+        # pass. KV for a cached prefix is reusable, head outputs are not. So
+        # the match must stop before the tokens this call wants labels for --
+        # otherwise they are never recomputed and their labels do not exist.
+        if self.return_logprob_len is not None:
+            max_prefix_len = min(max_prefix_len, input_len - self.return_logprob_len)
         return max(max_prefix_len, 0)
 
     def take_detokenize_header_due(self) -> bool:

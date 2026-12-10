@@ -448,6 +448,9 @@ class GenerateReqInput:
     kv_hints: Optional[
         Union[List[Optional[Union[Dict, KvHintsEnvelope]]], Dict, KvHintsEnvelope]
     ] = None
+    # Qwen3Guard-Stream: keep this rid's state alive so the next call with the
+    # same rid continues the sequence instead of starting a new one.
+    resumable: bool = False
 
     def regenerate_rid(self):
         """Generate a new request ID and return it."""
@@ -1118,6 +1121,7 @@ class GenerateReqInput:
             return cache[i]
         sub = GenerateReqInput(
             rid=self.rid[i],
+            resumable=self.resumable,
             session_id=self.session_id,
             text=self.text[i] if self.text is not None else None,
             input_ids=self.input_ids[i] if self.input_ids is not None else None,
@@ -1353,6 +1357,8 @@ class TokenizedGenerateReqInput(BaseReq, kw_only=True):
     # Internal PP handoff: where the part of that boundary PP0 found in the
     # external store starts; None when the boundary lies on device.
     external_cache_store_start: Optional[int] = None
+    # Qwen3Guard-Stream: see GenerateReqInput.resumable.
+    resumable: bool = False
 
     def wrap_pickle_fields(self):
         self.mm_inputs = wrap_object_fields_as_pickle(self.mm_inputs)
@@ -2118,6 +2124,40 @@ class BatchEmbeddingOutput(BaseBatchReq, kw_only=True):
     #   Stacked:     [stacked_tensor(N, ...)] — len 1, reduces pickle overhead
     #   Non-stacked: [t0, t1, ..., tN]       — len N, when shapes differ or None entries exist
     pooled_hidden_states: Optional[List[Optional[torch.Tensor]]] = None
+
+
+class BatchStreamGuardOutput(BaseBatchReq, kw_only=True):
+    """Qwen3Guard-Stream classification logits for one scheduler step.
+
+    `rids` and `http_worker_ipcs` come from `BaseBatchReq`.  Each logits
+    list is per-request; its inner list covers the tokens whose logits the
+    caller asked for -- all prefill tokens on the first call, only the newly
+    appended tokens on a resumed call.
+    """
+
+    # The finish reason
+    finished_reasons: List[Optional[FinishReasonDict]]
+
+    risk_level_logits: List[List[float]]
+    category_logits: List[List[float]]
+    query_risk_level_logits: List[List[float]]
+    query_category_logits: List[List[float]]
+
+    # Token counts
+    prompt_tokens: List[int]
+    cached_tokens: List[int]
+
+    # Number of times each request was retracted.
+    retraction_counts: Optional[List[int]] = None
+
+    # For observability
+    # Pickled Optional[List[SchedulerReqTimeStats]]
+    time_stats: Optional[PickleWrapper] = None
+    # See BatchTokenIDOutput.request_stats.  TokenizerManager's
+    # _handle_batch_output is shared with the token and embedding paths: it
+    # reads this for every row and drops rows whose stats never arrived, so
+    # the Guard path fills it for each finished request.
+    request_stats: Optional[List[Optional[RequestOutputStats]]] = None
 
 
 class ClearHiCacheReqInput(BaseReq, kw_only=True):

@@ -2474,6 +2474,14 @@ class PrefillAdder:
         assert req.prefix_len == admission.prefix_len
         req.extend_end = admission.prefix_len + admission.extend_len
         req.lock = self.tree_cache.lock(req.last_node)
+        # A resumed Qwen3Guard-Stream call still holds the lock its stream took
+        # when it paused. Release it only now, after the new lock is in place,
+        # so the stream's prefix is never unlocked -- and so never evictable --
+        # between the two calls.
+        parked = getattr(req, "guard_parked_lock", None)
+        if parked is not None:
+            req.guard_parked_lock = None
+            self.tree_cache.unlock(parked)
         self.can_run_list.append(req)
         if admission.is_chunked:
             self.new_chunked_req = req

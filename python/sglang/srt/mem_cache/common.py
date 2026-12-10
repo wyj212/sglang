@@ -414,6 +414,14 @@ def discard_kv_cache_backup(req: Req, tree_cache: BasePrefixCache) -> None:
 def release_kv_cache(req: Req, tree_cache: BasePrefixCache, *, checkpoint: bool):
     """Give the request's kv row back; with ``checkpoint`` the tree first keeps
     what it can key."""
+    # A resumed Qwen3Guard-Stream call that is released before admission (for
+    # example aborted in the waiting queue) still holds only its parked lock,
+    # while req.lock may already point at a fresh match. Restore the lock that
+    # was actually taken so the release drops that one and no other.
+    parked = getattr(req, "guard_parked_lock", None)
+    if parked is not None:
+        req.guard_parked_lock = None
+        req.lock = parked
     assert (not req.kv.holds_kv) == req.kv.is_kv_released
     # A mamba-capable cache may alloc mamba state before alloc KV cache
     if not req.kv.holds_kv:
