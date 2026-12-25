@@ -149,6 +149,14 @@ def get_mimo_v2_fused_qkv_expected_tp_size(hf_config):
             "'split' or unset."
         )
 
+    # A canonical fused tensor stores [Q_all | K_all | V_all] once.
+    # Preserve the native TP-interleaved default when there is no declaration.
+    declared = getattr(hf_config, "fused_qkv_tp_size", None)
+    if declared is not None:
+        if type(declared) is not int or declared < 1:
+            raise ValueError(f"Invalid MiMo fused_qkv_tp_size={declared!r}")
+        return declared
+
     num_key_value_heads = getattr(hf_config, "num_key_value_heads", None)
     text_config = getattr(hf_config, "text_config", None)
     if num_key_value_heads is None and text_config is not None:

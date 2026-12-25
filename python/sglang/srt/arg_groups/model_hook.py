@@ -623,7 +623,7 @@ def handle_model_specific_adjustments(server_args: Any):
                 attn_dp_size=cfg.attn_dp_size,
             )
             if (
-                expected_attn_tp_size is not None
+                expected_attn_tp_size not in (None, 1)
                 and expected_attn_tp_size % effective_attn_tp_size != 0
             ):
                 raise ValueError(

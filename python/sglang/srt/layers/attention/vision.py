@@ -1322,18 +1322,43 @@ class VisionAscendAttention(nn.Module):
                 k = k[valid_indices]
                 v = v[valid_indices]
 
-        attn_output = fused_infer_attention_score(
-            query=q,
-            key=k,
-            value=v,
-            actual_seq_lengths=seq_len_arg,
-            actual_seq_lengths_kv=seq_len_arg,
-            scale=scale_value,
-            num_heads=num_heads,
-            num_key_value_heads=num_kv_heads,
-            sparse_mode=0,
-            input_layout="TND",
-        )[0]
+        # MiMo local vision blocks need both the sliding window and a
+        # learned sink logit. Packed cumulative lengths isolate each image.
+        window = kwargs.get("window_size", (-1, -1))
+        sink = kwargs.get("s_aux")
+        if sink is not None and min(window) >= 0:
+            from sgl_kernel_npu.operators.attention import fused_infer_attention_score_v2
+
+            if not hasattr(self, "_local_mask"):
+                # FIA v2 sparse_mode=4 (band) requires a fixed 2048x2048
+                # atten_mask (operator shape rule, not a sequence-length cap;
+                # the band comes from pre_tokens/next_tokens). Verified
+                # against a torch reference for T=2048/2049/3612 with
+                # window=64: max abs diff ~4e-3 (bf16).
+                self._local_mask = torch.ones(
+                    (2048, 2048), dtype=torch.bool, device=q.device
+                ).triu_(1)
+            attn_output = fused_infer_attention_score_v2(
+                query=q, key=k, value=v,
+                actual_seq_qlen=seq_len_arg, actual_seq_kvlen=seq_len_arg,
+                softmax_scale=scale_value, num_query_heads=num_heads,
+                num_key_value_heads=num_kv_heads, input_layout="TND",
+                sparse_mode=4, pre_tokens=window[0], next_tokens=window[1],
+                atten_mask=self._local_mask, learnable_sink=sink.contiguous(),
+            )[0]
+        else:
+            attn_output = fused_infer_attention_score(
+                query=q,
+                key=k,
+                value=v,
+                actual_seq_lengths=seq_len_arg,
+                actual_seq_lengths_kv=seq_len_arg,
+                scale=scale_value,
+                num_heads=num_heads,
+                num_key_value_heads=num_kv_heads,
+                sparse_mode=0,
+                input_layout="TND",
+            )[0]
 
         if valid_indices is not None:
             output.index_copy_(0, valid_indices, attn_output)

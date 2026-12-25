@@ -142,6 +142,15 @@ def load_mimo_v2_qkv_proj_weight(
     tp_rank, tp_size = get_group_rank_size(qkv_proj.tp_group)
     ckpt_tp = expected_fused_tp_size if expected_fused_tp_size is not None else tp_size
 
+    if expected_fused_tp_size == 1 and tp_size > 1:
+        # Use the standard QKVParallelLinear loader, including replicated KV,
+        # asymmetric V head width and per-channel scale/offset parameters.
+        if tp_rank == 0:
+            logger.info("MiMo canonical fused QKV ckpt_tp=1 attn_tp=%d %s shape=%s",
+                        tp_size, name, tuple(loaded_weight.shape))
+        param.weight_loader(param, loaded_weight)
+        return
+
     if ckpt_tp == tp_size and loaded_weight.shape == param.shape:
         default_weight_loader(param, loaded_weight)
         return
@@ -1321,7 +1330,9 @@ class MiMoV2ForCausalLM(nn.Module, AudioEncoderMixin):
         vision_config = getattr(config, "vision_config", None)
         audio_config = getattr(config, "audio_config", None)
         self._is_multimodal = vision_config is not None and audio_config is not None
-        self._skip_vision = should_skip_vision_tower(config)
+        self._skip_vision = should_skip_vision_tower(config) or bool(
+            getattr(config, "language_only", False)
+        )
         self.visual = None
         self.audio_tokenizer = None
         # Always build vision/audio encoders on non-decode workers so P can fall
